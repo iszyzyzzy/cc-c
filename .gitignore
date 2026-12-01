@@ -1,0 +1,9 @@
+.gradle/
+.work/
+build/
+run/
+logs/
+cc-c-runtime/
+.idea/
+.vfox/
+.vfox.toml

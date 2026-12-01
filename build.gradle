@@ -1,0 +1,33 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.91'
+}
+
+group = 'ccagent'
+version = '0.1.0'
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+repositories {
+    mavenCentral()
+    maven {
+        url = 'https://maven.squiddev.cc'
+        content { includeGroup 'cc.tweaked' }
+    }
+}
+
+neoForge {
+    version = '21.1.266'
+    mods { ccagent { sourceSet sourceSets.main } }
+}
+
+dependencies {
+    implementation 'cc.tweaked:cc-tweaked-1.21.1-forge:1.121.0'
+    testImplementation 'cc.tweaked:cobalt:0.9.9'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+// 无头 CraftOS 使用游戏自带的 Gson、ASM 等库，不需要启动 Minecraft 客户端。
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+sourceSets.test.runtimeClasspath += sourceSets.main.compileClasspath
+test { useJUnitPlatform() }
