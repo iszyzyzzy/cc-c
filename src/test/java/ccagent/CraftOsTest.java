@@ -8,8 +8,12 @@ import dan200.computercraft.core.filesystem.MemoryMount;
 import dan200.computercraft.core.metrics.MetricsObserver;
 import dan200.computercraft.core.terminal.Terminal;
 import java.io.*;
+import java.net.*;
+import java.net.http.HttpClient;
+import com.sun.net.httpserver.HttpServer;
 import java.nio.file.*;
-import java.util.List;
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.jar.JarFile;
 import org.junit.jupiter.api.Test;
@@ -52,25 +56,38 @@ class CraftOsTest {
 
         var lib = new Library(folder);
         Files.writeString(folder.resolve("prompt.md"), "回答时给出文件名。");
-        var wire = new ByteArrayOutputStream();
-        String prefixReplies = """
-            {"id":1,"result":{}}
-            {"id":2,"result":{"account":{"type":"chatgpt"}}}
-            {"id":3,"result":{"data":[{"model":"one","isDefault":true,"defaultReasoningEffort":"medium"},{"model":"two","isDefault":false,"defaultReasoningEffort":"high"}]}}
-            {"id":4,"result":{"thread":{"id":"t"}}}
-            {"id":5,"result":{"turn":{"id":"u"}}}
-            """;
-        String first = toolCall(11, "cc_skill", "{\"name\":\"monitor\",\"file\":\"SKILL.md\"}")
-            + toolCall(12, "cc_lua", "{\"action\":\"读取\",\"code\":\"assert(fs.open('hello','r'), 'missing')\"}")
-            + toolCall(13, "cc_lua", "{\"action\":\"写入\",\"code\":\"local f=assert(fs.open('hello','w')); f.write('42'); f.close(); print('已写入')\"}")
-            + toolCall(14, "cc_remember", "{\"note\":\"偏好中文界面\"}");
-        String second = toolCall(15, "cc_lua", "{\"action\":\"复查\",\"code\":\"local f=assert(fs.open('hello','r')); local s=f.readAll(); f.close(); return s\"}");
-        String finish = """
-            {"method":"item/completed","params":{"turnId":"u","item":{"type":"agentMessage","text":"OK"}}}
-            {"method":"turn/completed","params":{"turn":{"id":"u","status":"completed"}}}
-            """;
-        var service = new Service(lib, () -> new Codex(new ByteArrayInputStream(
-            (prefixReplies + (wire.size() == 0 ? first : second) + finish).getBytes(UTF_8)), wire, () -> {}, () -> {}));
+        var packets = new CopyOnWriteArrayList<JsonObject>();
+        var peer = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 0);
+        peer.createContext("/v1/models", x -> {
+            var catalog = List.of(Map.of("slug","hidden","visibility","hide"), Map.of("slug","one","visibility","list"), Map.of("slug","two","visibility","list"));
+            byte[] body = OpenAI.JSON.toJson(Map.of("models",catalog)).getBytes(UTF_8);
+            x.sendResponseHeaders(200,body.length); x.getResponseBody().write(body); x.close();
+        });
+        peer.createContext("/v1/responses", x -> {
+            try (x) {
+                if (!"Bearer test-access".equals(x.getRequestHeaders().getFirst("Authorization"))) { x.sendResponseHeaders(401,-1); return; }
+                packets.add(JsonParser.parseString(new String(x.getRequestBody().readAllBytes(),UTF_8)).getAsJsonObject());
+                List<?> output = switch (packets.size()) {
+                    case 1 -> List.of(Map.of("type","reasoning","encrypted_content","opaque","summary",List.of()),
+                        call(11,"cc_skill",Map.of("name","monitor","file","SKILL.md")),
+                        call(12,"cc_lua",Map.of("action","读取","code","assert(fs.open('hello','r'), 'missing')")));
+                    case 2 -> List.of(call(13,"cc_lua",Map.of("action","写入","code","local f=assert(fs.open('hello','w')); f.write('42'); f.close(); print('已写入')")),
+                        call(14,"cc_remember",Map.of("note","偏好中文界面")));
+                    case 4 -> List.of(call(15,"cc_lua",Map.of("action","复查","code","local f=assert(fs.open('hello','r')); local s=f.readAll(); f.close(); return s")));
+                    default -> List.of(Map.of("type","message","role","assistant","content",List.of(Map.of("type","output_text","text","OK"))));
+                };
+                String event = OpenAI.JSON.toJson(Map.of("type","response.completed","response",Map.of("output",output)));
+                byte[] body = ("data: {\"type\":\"response.created\"}\n\nevent: response.completed\ndata: " + event + "\n\n").getBytes(UTF_8);
+                x.getResponseHeaders().set("Content-Type","text/event-stream"); x.sendResponseHeaders(200,body.length); x.getResponseBody().write(body);
+            }
+        });
+        peer.start();
+        URI base = URI.create("http://127.0.0.1:" + peer.getAddress().getPort() + "/v1/");
+        var accounts = new Accounts(folder.resolve("runtime"),new OpenAI(HttpClient.newHttpClient(),base,base));
+        accounts.accept("test-client","subject","player@example.test", OpenAI.JSON.toJsonTree(Map.of(
+            "id_token","test-id","access_token","test-access","refresh_token","test-refresh","expires_in",3600,
+            "token_type","Bearer","scope","offline_access resource.invoke chatgpt.tokens.use.direct")).getAsJsonObject());
+        var service = new Service(lib, accounts);
         var api = new ComputerAgent(service, (event, args) -> {
             if ("done".equals(args[1]) && service.trigger.equals("@防御龙")) {
                 service.trigger = "@小龙";
@@ -88,34 +105,43 @@ class CraftOsTest {
             }
             StringBuilder display = new StringBuilder();
             for (int i = 0; i < 19; i++) display.append(screen.getLine(i)).append('\n');
-            var packets = wire.toString(UTF_8).lines().map(s -> JsonParser.parseString(s).getAsJsonObject()).toList();
             assertTrue(disk.exists("complete") && disk.exists("hello"), display.toString());
-            var turns = packets.stream().filter(p -> "turn/start".equals(Codex.str(p,"method"))).toList();
-            assertEquals(2, turns.size(), display.toString());
-            String text = turns.getFirst().getAsJsonObject("params").getAsJsonArray("input").get(0).getAsJsonObject().get("text").getAsString();
+            assertEquals(5, packets.size(), display.toString());
+            var first = packets.getFirst();
+            assertEquals("one",OpenAI.str(first,"model"));
+            assertFalse(first.get("store").getAsBoolean()); assertTrue(first.get("stream").getAsBoolean());
+            assertEquals("namespace", first.getAsJsonArray("tools").get(0).getAsJsonObject().get("type").getAsString());
+            String text = first.getAsJsonArray("input").get(0).getAsJsonObject().get("content").getAsString();
             assertTrue(text.endsWith("写 \"hello\"  保留空格"));
-            var resume = packets.stream().filter(p -> "thread/resume".equals(Codex.str(p,"method"))).findFirst().orElseThrow().getAsJsonObject("params");
-            assertEquals("t", Codex.str(resume,"threadId"));
-            assertEquals("two", Codex.str(resume,"model"));
-            assertTrue(Codex.str(resume,"developerInstructions").contains("偏好中文界面"));
-            assertTrue(Codex.str(resume,"developerInstructions").contains("回答时给出文件名"));
-            assertTrue(result(packets, 11).toString().contains("peripheral.find"));
-            assertFalse(result(packets, 12).get("success").getAsBoolean());
-            assertTrue(result(packets, 13).toString().contains("已写入"));
-            assertEquals("42\n", result(packets, 15).getAsJsonArray("contentItems").get(0).getAsJsonObject().get("text").getAsString());
+            var resume = packets.get(3);
+            assertEquals("two", OpenAI.str(resume,"model"));
+            assertTrue(OpenAI.str(resume,"instructions").contains("偏好中文界面"));
+            assertTrue(OpenAI.str(resume,"instructions").contains("回答时给出文件名"));
+            var history = packets.getLast().getAsJsonArray("input");
+            assertEquals("opaque", history.get(1).getAsJsonObject().get("encrypted_content").getAsString());
+            assertTrue(result(history, 11).toString().contains("peripheral.find"));
+            assertFalse(result(history, 12).get("ok").getAsBoolean());
+            assertTrue(result(history, 13).toString().contains("已写入"));
+            assertEquals("42\n", OpenAI.str(result(history, 15),"text"));
         } finally {
             computer.unload();
             api.shutdown();
             service.close();
+            peer.stop(0);
             context.ensureClosed(5, TimeUnit.SECONDS);
         }
     }
 
-    private static String toolCall(int id, String tool, String args) {
-        return "{\"id\":" + id + ",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"t\",\"turnId\":\"u\",\"tool\":\"" + tool + "\",\"arguments\":" + args + "}}\n";
+    private static Map<String,String> call(int id, String tool, Map<String,String> args) {
+        return Map.of("type","function_call","namespace","craftos","name",tool,"call_id","call_" + id,"arguments",OpenAI.JSON.toJson(args));
     }
 
-    private static JsonObject result(List<JsonObject> packets, int id) {
-        return packets.stream().filter(p -> p.has("result") && p.get("id").getAsInt() == id).findFirst().orElseThrow().getAsJsonObject("result");
+    private static JsonObject result(com.google.gson.JsonArray items, int id) {
+        for (var el : items) {
+            var item = el.getAsJsonObject();
+            if ("function_call_output".equals(OpenAI.str(item,"type")) && ("call_" + id).equals(OpenAI.str(item,"call_id")))
+                return JsonParser.parseString(OpenAI.str(item,"output")).getAsJsonObject();
+        }
+        throw new AssertionError("缺少工具回执 " + id);
     }
 }

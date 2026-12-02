@@ -14,20 +14,23 @@
 
 终端显示当前动作和回复；按住 **Ctrl+T** 取消。输入 `agent --reset` 开始新对话。每台开机电脑各自保留对话，重启电脑后从新对话开始。
 
-## 安装和登录
+## 装上模组，登录一次
 
-1. 使用 **Minecraft 1.21.1、NeoForge 21.1.266、CC:Tweaked 1.121.0**。把 `cc-c-0.1.0.jar` 放进服务端的 `mods/`（单人游戏放进实例的 `mods/`）。要在 CC 屏幕上输入、显示中文，安装适配当前 CC 版本的 Unicode 支持模组；纯英文终端可以改用 `@dragon` 和英文提示词。
-2. 在**运行游戏服务端的机器**安装 [OpenAI Codex CLI](https://developers.openai.com/codex/cli/)。本项目对接的是 0.169.0 的 app-server 协议。确保启动 Minecraft 的用户能在 PATH 中找到原生 `codex` / `codex.exe`。Windows 若只有 npm 的 `codex.cmd`，将环境变量 `CCAGENT_CODEX` 指向原生 `codex.exe` 的绝对路径，再启动游戏。
-3. 管理员在 Minecraft 中输入 **`/ccc login`**，打开返回的官方验证页面，输入设备码，选择 **Sign in with ChatGPT**。出现“ChatGPT 已登录”后即可在 CC 终端使用，无需 API key。账号需有 Codex 访问权；如果账号策略关闭了设备码登录，参见 [OpenAI 的设备授权说明](https://developers.openai.com/codex/auth#device-code)。
+1. 使用 **Minecraft 1.21.1、NeoForge 21.1.266、CC:Tweaked 1.121.0**。把 `cc-c-0.2.0.jar` 放进服务端的 `mods/`（单人游戏放进实例的 `mods/`）。中文终端需安装适配该版本的 Unicode 支持模组；英文终端可以改用 `@dragon` 和英文提示词。
+2. 管理员在 Minecraft 中输入 **`/ccc login`**。单人游戏或浏览器与服务端在同一台机器时，直接点 **Continue with ChatGPT**。在官方页面选择账号和工作区，授权 CC:C 使用 ChatGPT 套餐；回到游戏，看到登录成功就可以呼叫助手。
+3. **远程自建服**：链接中的 `127.0.0.1` 指向打开浏览器的电脑。先在自己的电脑上把链接显示的端口通过 SSH 转发给服务器，再打开原链接。例如端口是 53124 时：
 
-登录由[官方 Codex app-server](https://developers.openai.com/codex/app-server)管理。游戏目录下的 `cc-c-runtime/` 保存本实例的登录和会话，不要随整合包分发。所有能操作游戏电脑的玩家共用该账号的 Codex 用量；任务中读出的文件、外设结果和共享笔记会作为上下文发给模型。
-
-如果服主能在服务器本机打开浏览器，也可以在游戏目录用同一系统用户完成官方浏览器登录。例如在 PowerShell 中运行：
-
-```powershell
-$env:CODEX_HOME = Join-Path $PWD 'cc-c-runtime'
-codex login
+```sh
+ssh -N -L 53124:127.0.0.1:53124 用户名@服务器
 ```
+
+单次登录链接有效期为 10 分钟，看到成功后即可关闭 SSH。回调只监听服务端回环地址，无需对公网开放端口。若服务端在容器中，隧道终点也必须能到达容器内的回环监听器。
+
+**服务器重启不需要重新授权。** 游戏目录的 `cc-c-runtime/chatgpt.json` 保存本实例的主机标识、账号注册和续期凭证；Java 会自动更新它。容器部署请持久挂载 `cc-c-runtime/`。该文件相当于密码，不要放进整合包。撤销授权或长期停服导致续期凭证失效时，重新运行 `/ccc login`。
+
+**从 0.1.0 升级：** 替换旧 jar，再运行一次 `/ccc login` 为 CC:C 本身授权。模型、触发词、技能和共享记忆沿用原配置。0.2.0 由 Java 直接请求[官方 Responses API](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)，不需要 Codex CLI 或 API key。
+
+所有能操作游戏电脑的玩家共用当前授权账号的套餐用量。任务中读出的文件、外设结果和共享笔记会作为上下文发给模型。服主可在 [ChatGPT 用量设置](https://chatgpt.com/settings/usage)查看或限制 CC:C 的用量。
 
 ## 全服设置
 
@@ -38,9 +41,11 @@ codex login
 | `/ccc` | 查看当前触发词、模型、推理强度 |
 | `/ccc trigger @小龙` | 立即改用 `@小龙，……`，已开机的终端也生效 |
 | `/ccc models` | 列出登录账号可用的模型 ID |
+| `/ccc accounts` | 列出已注册的账号编号及当前账号 |
+| `/ccc login new`、`/ccc login <编号>` | 添加其他账号或工作区，或重新授权并切换至指定注册 |
 | `/ccc model <模型ID>` | 从下一次请求起使用该模型及其默认推理强度 |
 | `/ccc effort high` | 切换推理强度；可选值取决于当前模型 |
-| `/ccc model default`、`/ccc effort default` | 恢复账号默认模型或当前模型的默认推理强度 |
+| `/ccc model default`、`/ccc effort default` | 使用账号目录中排首位的可见模型，或让模型使用默认推理强度 |
 
 触发词按字面匹配，后面可接中文逗号、英文逗号或空格。想在未运行开机脚本的子 shell 中调用，直接用 `agent 帮我列出外设`。
 
@@ -54,4 +59,4 @@ codex login
 
 ## 构建
 
-使用 JDK 21，运行 `./gradlew build`（Windows：`gradlew.bat build`）。模组位于 `build/libs/cc-c-0.1.0.jar`。测试启动无头 CC:Tweaked 和原版 CraftOS，用固定的模型协议应答检查终端呼叫、实际 Lua 文件读写、工具错误回传和跨轮续接，不消耗账号额度。
+使用 JDK 21，运行 `./gradlew build`（Windows：`gradlew.bat build`）。模组位于 `build/libs/cc-c-0.2.0.jar`。测试使用本机 HTTP 服务验证浏览器授权回调、重启后续期和 Responses 流，并在无头 CraftOS 中运行 Lua 文件读写、工具错误回传和跨轮续聊。

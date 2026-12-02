@@ -11,7 +11,7 @@ public final class ComputerAgent implements ILuaAPI {
     private final Events events;
     private Job active;
     private int sequence;
-    private String conversation;
+    private AgentTurn.Conversation conversation;
 
     ComputerAgent(Service service, Events events) {
         this.service = service;
@@ -55,20 +55,19 @@ public final class ComputerAgent implements ILuaAPI {
         var job = active;
         active = null;
         job.worker.interrupt();
-        if (job.rpc != null) job.rpc.abort();
     }
 
     private static byte[] bytes(String text) { return text.getBytes(StandardCharsets.UTF_8); }
 
     private final class Job implements AgentTurn.Terminal, Runnable {
         final int id;
-        final String previous, prompt;
+        final AgentTurn.Conversation previous;
+        final String prompt;
         final Thread worker;
-        Codex rpc;
         int call;
         CompletableFuture<AgentTurn.Result> result;
 
-        Job(int id, String previous, String prompt) {
+        Job(int id, AgentTurn.Conversation previous, String prompt) {
             this.id = id;
             this.previous = previous;
             this.prompt = prompt;
@@ -76,20 +75,15 @@ public final class ComputerAgent implements ILuaAPI {
         }
 
         @Override public void run() {
-            String next = null, failure = null;
+            AgentTurn.Conversation next = null;
+            String failure = null;
             try {
-                var connection = service.connect();
-                try (connection) {
-                    synchronized (ComputerAgent.this) {
-                        if (active != this) return;
-                        rpc = connection;
-                    }
-                    rpc.initialize();
-                    next = AgentTurn.run(rpc, service.library, previous, prompt, this);
-                } finally { service.release(connection); }
+                service.enter();
+                next = AgentTurn.run(service.accounts, service.library, previous, prompt, this);
             } catch (Exception e) {
                 failure = e.getMessage() == null ? e.toString() : e.getMessage();
             } finally {
+                service.leave();
                 synchronized (ComputerAgent.this) {
                     if (active == this) {
                         active = null;

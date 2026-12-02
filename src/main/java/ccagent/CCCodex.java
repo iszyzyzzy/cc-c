@@ -1,6 +1,8 @@
 package ccagent;
 
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -13,16 +15,13 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import dan200.computercraft.api.ComputerCraftAPI;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import static net.minecraft.commands.Commands.*;
-import static ccagent.Codex.str;
+import static ccagent.OpenAI.str;
 
 @Mod("ccagent")
 public final class CCCodex {
     private static volatile Service service;
-    private static final AtomicBoolean loginPending = new AtomicBoolean();
 
     public CCCodex() {
         ComputerCraftAPI.registerAPIFactory(c -> new ComputerAgent(service, c::queueEvent));
@@ -35,7 +34,7 @@ public final class CCCodex {
         try {
             var library = new Library(FMLPaths.CONFIGDIR.get().resolve("cc-c"));
             var home = FMLPaths.GAMEDIR.get().resolve("cc-c-runtime").toAbsolutePath();
-            service = new Service(library, () -> Codex.open(home));
+            service = new Service(library, new Accounts(home, OpenAI.production()));
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
@@ -43,7 +42,10 @@ public final class CCCodex {
         var root = literal("ccc").requires(s -> s.hasPermission(2)).executes(c -> {
             try {
                 var p = service.library.settings();
-                return say(c.getSource(), "触发词 " + service.trigger + "  模型 " + p.getProperty("model") + "  推理 " + p.getProperty("effort"));
+                var profile = service.accounts.profile(service.accounts.active());
+                String account = profile == null || !profile.has("access_token") ? "未登录，使用 /ccc login" :
+                    "使用 ChatGPT 套餐：" + str(profile,"email") + "  https://chatgpt.com/settings/usage";
+                return say(c.getSource(), "触发词 " + service.trigger + "  模型 " + p.getProperty("model") + "  推理 " + p.getProperty("effort") + "\n" + account);
             } catch (IOException e) { return say(c.getSource(), e.getMessage()); }
         });
         for (String key : new String[]{"trigger","model","effort"}) {
@@ -59,8 +61,20 @@ public final class CCCodex {
                 } catch (IOException e) { return say(c.getSource(), e.getMessage()); }
             })));
         }
-        for (String action : new String[]{"login","models"})
-            root.then(literal(action).executes(c -> manage(c.getSource(), action, "")));
+        root.then(literal("login").executes(c -> manage(c.getSource(), "login", ""))
+            .then(argument("account", StringArgumentType.word()).executes(c ->
+                manage(c.getSource(), "login", StringArgumentType.getString(c,"account")))));
+        root.then(literal("models").executes(c -> manage(c.getSource(), "models", "")));
+        root.then(literal("accounts").executes(c -> {
+            var accounts = service.accounts;
+            var profiles = accounts.profiles();
+            if (profiles.isEmpty()) return say(c.getSource(), "请用 /ccc login 连接 ChatGPT。");
+            for (int i = 0; i < profiles.size(); i++) {
+                var p = profiles.get(i);
+                say(c.getSource(), (i + 1) + "  " + str(p,"email") + (accounts.active().equals(str(p,"client_id")) ? "（当前）" : ""));
+            }
+            return 1;
+        }));
         event.getDispatcher().register(root);
     }
 
@@ -72,57 +86,51 @@ public final class CCCodex {
     private static int manage(CommandSourceStack source, String action, String value) {
         var host = service;
         boolean login = action.equals("login");
-        if (login && !loginPending.compareAndSet(false, true)) return say(source, "已有登录请求，请完成浏览器授权。");
+        if (login && !host.loginPending.compareAndSet(false, true)) return say(source, "已有登录请求，请完成浏览器授权。");
         Thread.ofVirtual().name("cc-c-admin").start(() -> {
             try {
-                var rpc = host.connect();
-                try (rpc) {
-                    rpc.initialize();
-                    if (login) login(source, rpc);
-                    else {
-                        rpc.requireChatGPT();
-                        var models = AgentTurn.models(rpc);
-                        if (action.equals("models")) {
-                            reply(source, models.stream().map(m -> str(m, "model")).collect(Collectors.joining(", ")));
-                        } else if (action.equals("model")) {
-                            AgentTurn.select(models, value);
-                            host.library.set("model", value);
-                            reply(source, "模型：" + value + "，推理强度使用模型默认值。");
-                        } else {
-                            var current = AgentTurn.select(models, host.library.settings().getProperty("model", "default"));
-                            var levels = current.getAsJsonArray("supportedReasoningEfforts").asList().stream()
-                                .map(e -> str(e.getAsJsonObject(), "reasoningEffort")).toList();
-                            if (!levels.contains(value)) throw new IOException("这个模型支持的推理强度：" + String.join(" / ", levels));
-                            host.library.set("effort", value);
-                            reply(source, "推理强度：" + value);
-                        }
+                host.enter();
+                var accounts = host.accounts;
+                if (login) {
+                    JsonObject previous = accounts.profile(accounts.active());
+                    if ("new".equals(value)) previous = null;
+                    else if (!value.isEmpty()) {
+                        var profiles = accounts.profiles();
+                        if (!value.matches("[1-9][0-9]{0,8}") || Integer.parseInt(value) > profiles.size())
+                            throw new IOException("请用 /ccc accounts 查看账号编号，或用 /ccc login new 添加账号。");
+                        previous = profiles.get(Integer.parseInt(value) - 1);
                     }
-                } finally { host.release(rpc); }
+                    SignIn.login(accounts, previous, url -> source.getServer().execute(() -> source.sendSuccess(() ->
+                        Component.literal("Continue with ChatGPT").withStyle(s -> s.withUnderlined(true)
+                            .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url.toString())))
+                            .append("  " + url + "\n远程服请先用 SSH 将本机 " + url.getPort() + " 端口转发至服务器同一端口。"), false)));
+                    reply(source, "已登录。CC:C 的请求将使用此 ChatGPT 套餐：https://chatgpt.com/settings/usage");
+                } else {
+                    var models = accounts.api.models(accounts.access(accounts.requireActive()));
+                    if (action.equals("models")) {
+                        reply(source, models.stream().map(m -> str(m, "display_name") + " (" + str(m,"slug") + ")").collect(Collectors.joining(", ")));
+                    } else if (action.equals("model")) {
+                        AgentTurn.select(models, value);
+                        host.library.set("model", value);
+                        reply(source, "模型：" + value + "，推理强度使用模型默认值。");
+                    } else {
+                        var current = AgentTurn.select(models, host.library.settings().getProperty("model", "default"));
+                        if (!current.has("supported_reasoning_levels"))
+                            throw new IOException("该模型没有公布可选推理强度，请使用 default。");
+                        var levels = current.getAsJsonArray("supported_reasoning_levels").asList().stream()
+                            .map(JsonElement::getAsJsonObject).map(e -> str(e, "effort")).toList();
+                        if (!levels.contains(value)) throw new IOException("这个模型支持的推理强度：" + String.join(" / ", levels));
+                        host.library.set("effort", value);
+                        reply(source, "推理强度：" + value);
+                    }
+                }
             } catch (Exception e) { reply(source, "CC:C：" + e.getMessage()); }
-            finally { if (login) loginPending.set(false); }
+            finally { host.leave(); if (login) host.loginPending.set(false); }
         });
-        return say(source, login ? "正在请求 ChatGPT 设备登录…" : "正在读取账号可用模型…");
+        return say(source, login ? "正在准备 ChatGPT 登录…" : "正在读取账号可用模型…");
     }
 
     private static void reply(CommandSourceStack source, String text) {
         source.getServer().execute(() -> say(source, text));
-    }
-
-    private static void login(CommandSourceStack source, Codex rpc) throws IOException {
-        var result = rpc.request("account/login/start", Map.of("type", "chatgptDeviceCode"));
-        String url = str(result,"verificationUrl"), code = str(result,"userCode");
-        source.getServer().execute(() -> source.sendSuccess(() -> Component.literal("登录 ChatGPT：")
-            .append(Component.literal(url).withStyle(s -> s.withUnderlined(true).withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url))))
-            .append("  设备码：" + code), false));
-        while (true) {
-            var msg = rpc.next();
-            if (!"account/login/completed".equals(str(msg,"method"))) { rpc.unsupported(msg); continue; }
-            var p = msg.getAsJsonObject("params");
-            if (!str(result,"loginId").equals(str(p,"loginId"))) continue;
-            if (!p.get("success").getAsBoolean()) throw new IOException(str(p,"error"));
-            rpc.requireChatGPT();
-            reply(source, "ChatGPT 已登录，可从 CC 终端发起任务。");
-            return;
-        }
     }
 }
