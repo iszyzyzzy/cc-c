@@ -34,8 +34,12 @@ public final class ComputerAgent implements ILuaAPI {
     }
 
     @LuaFunction public synchronized void answer(IArguments args) throws LuaException {
-        if (active != null && active.id == args.getInt(0) && active.call == args.getInt(1) && active.result != null)
-            active.result.complete(new AgentTurn.Result(args.getBoolean(2), StandardCharsets.UTF_8.decode(args.getBytes(3)).toString()));
+        if (active != null && active.id == args.getInt(0) && active.call == args.getInt(1) && active.result != null) {
+            boolean ok = args.getBoolean(2);
+            var data = args.getBytes(3);
+            active.result.complete(ok && active.pageOffset != null ? TextPage.decode(active.pageOffset, data)
+                : new AgentTurn.Result(ok, StandardCharsets.UTF_8.decode(data).toString()));
+        }
     }
 
     @LuaFunction public synchronized void cancel(int job) {
@@ -66,6 +70,7 @@ public final class ComputerAgent implements ILuaAPI {
         final String prompt;
         final Thread worker;
         int call;
+        Long pageOffset;
         CompletableFuture<AgentTurn.Result> result;
 
         Job(int id, String prompt) {
@@ -96,11 +101,20 @@ public final class ComputerAgent implements ILuaAPI {
         }
 
         @Override public AgentTurn.Result run(String action, String code) throws InterruptedException {
+            return request("lua", action, bytes(code), null);
+        }
+
+        @Override public AgentTurn.Result read(String path, long offset) throws InterruptedException {
+            return request("read", path, offset, offset);
+        }
+
+        private AgentTurn.Result request(String kind, String action, Object payload, Long offset) throws InterruptedException {
             var reply = new CompletableFuture<AgentTurn.Result>();
             synchronized (ComputerAgent.this) {
                 if (active != this) throw new InterruptedException();
                 result = reply;
-                events.send("cc_agent", id, "lua", bytes(action), ++call, bytes(code));
+                pageOffset = offset;
+                events.send("cc_agent", id, kind, bytes(action), ++call, payload, TextPage.SIZE + 1);
             }
             try { return reply.get(); }
             catch (ExecutionException e) { throw new IllegalStateException(e.getCause()); }

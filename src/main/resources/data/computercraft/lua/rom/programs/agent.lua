@@ -37,18 +37,32 @@ local function execute(source)
 end
 
 local context = ("CC #%d，当前目录 /%s%s"):format(os.getComputerID(), shell.dir(), turtle and "，海龟" or "")
+local function readPage(path, offset, count)
+    local f, err = fs.open(shell.resolve(path), "rb")
+    if not f then return false, err end
+    local ok, data = pcall(function()
+        assert(f.seek("set", offset))
+        return f.read(count) or ""
+    end)
+    f.close()
+    return ok, data
+end
+
 local id = ccagent.start(context .. "\n" .. prompt)
 print("处理中…  Ctrl+T 取消")
 local ok, err = pcall(function()
     while true do
-        local _, job, kind, text, call, code = os.pullEvent("cc_agent")
+        local _, job, kind, text, call, payload, count = os.pullEvent("cc_agent")
         if id == job then
             if kind == "done" then return end
             if kind == "error" then error(text, 0) end
             if kind == "text" then print(text) end
-            if kind == "lua" then
+            if kind == "read" then
+                print("读取 " .. text)
+                ccagent.answer(id, call, readPage(text, payload, count))
+            elseif kind == "lua" then
                 print(text)
-                local ran, success, result = pcall(execute, code)
+                local ran, success, result = pcall(execute, payload)
                 if not ran and success == "Terminated" then error("Terminated", 0) end
                 if ran then ccagent.answer(id, call, success, result)
                 else ccagent.answer(id, call, false, tostring(success)) end

@@ -61,14 +61,16 @@ final class Library {
             只有这台 CraftOS 电脑是任务目标。使用 CC 的 fs、peripheral、turtle 等 API；相对路径用 shell.resolve 解析。
             不要猜测附件、文件或运行结果。cc_lua 会捕获 print 和返回值；用 loadfile(path, "t", _ENV)() 验证脚本时也能看到它的打印输出。
             每次工具调用给玩家一句简短的动作说明。不要让交互程序或永久循环阻塞工具；写好后做一次有界验证，告诉玩家启动命令。
-            遇到相关技能先用 cc_skill 读 SKILL.md。只有玩家明确要求跨电脑记住某事时才用 cc_remember；
+            读本机长文本用 cc_read；读技能用 cc_skill，从 SKILL.md 开始。有 next_offset 时可直接续读。
+            只找某段内容时，用 cc_lua 的 fs.find 定位文件、用 readLine 和 string.find 筛选匹配行。不要把整个文件打印到终端。
+            只有玩家明确要求跨电脑记住某事时才用 cc_remember；
             不保存账号信息、临时任务和某台电脑的局部状态。全局记忆是共享笔记。
             """ + "\n额外提示词：\n" + Files.readString(dir.resolve("prompt.md"))
             + "\n可用技能：" + String.join("、", names)
             + "\n全局记忆：\n" + readMemory();
     }
 
-    String skill(String name, String file) throws IOException {
+    AgentTurn.Result skill(String name, String file, long offset) throws IOException {
         if (name.isBlank() || name.contains("/") || name.contains("\\") || name.equals(".") || name.equals(".."))
             throw new IOException("无效的技能名");
         Path folder = skills.resolve(name).normalize();
@@ -76,7 +78,12 @@ final class Library {
         if (!folder.getParent().equals(skills) || !path.startsWith(folder)
             || !Files.isRegularFile(folder.resolve("SKILL.md")) || !Files.isRegularFile(path))
             throw new IOException("找不到技能文件：" + name + "/" + file);
-        return Files.readString(path);
+        try (var in = java.nio.channels.FileChannel.open(path)) {
+            in.position(offset);
+            var page = java.nio.ByteBuffer.allocate(TextPage.SIZE + 1);
+            while (page.hasRemaining() && in.read(page) != -1) {}
+            return TextPage.decode(offset, page.flip());
+        }
     }
 
     private synchronized String readMemory() throws IOException { return Files.readString(memory); }
