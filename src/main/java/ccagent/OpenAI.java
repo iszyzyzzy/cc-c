@@ -2,11 +2,13 @@ package ccagent;
 
 import com.google.gson.*;
 import java.io.*;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.*;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.Supplier;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 final class OpenAI {
@@ -23,8 +25,27 @@ final class OpenAI {
     }
 
     static OpenAI production() {
-        return new OpenAI(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build(),
+        return production(() -> "auto");
+    }
+
+    static OpenAI production(Supplier<String> proxySetting) {
+        // 默认 HTTP/1.1 并启用动态代理选择，兼容 Windows 系统代理与 TUN 虚拟网卡。
+        return new OpenAI(HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .proxy(new Proxies(proxySetting))
+            .connectTimeout(Duration.ofSeconds(20)).build(),
             URI.create(RESOURCE + "/"), URI.create(ISSUER));
+    }
+
+    static String describe(Throwable error) {
+        if (error == null) return "未知错误";
+        Throwable root = error;
+        while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+        String msg = error.getMessage();
+        String rootMsg = root.getMessage();
+        if (msg != null && !msg.isBlank()) return msg;
+        if (rootMsg != null && !rootMsg.isBlank()) return root.getClass().getSimpleName() + ": " + rootMsg;
+        return root.getClass().getSimpleName() + "（请检查网络/代理或使用 /ccc proxy 配置）";
     }
 
     static String form(Map<String,String> data) {

@@ -1,5 +1,6 @@
 package ccagent;
 
+import com.mojang.logging.LogUtils;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -21,6 +22,7 @@ import static ccagent.OpenAI.str;
 
 @Mod("ccagent")
 public final class CCCodex {
+    private static final org.slf4j.Logger LOG = LogUtils.getLogger();
     private static volatile Service service;
 
     public CCCodex() {
@@ -34,7 +36,7 @@ public final class CCCodex {
         try {
             var library = new Library(FMLPaths.CONFIGDIR.get().resolve("cc-c"));
             var home = FMLPaths.GAMEDIR.get().resolve("cc-c-runtime").toAbsolutePath();
-            service = new Service(library, new Accounts(home, OpenAI.production()));
+            service = new Service(library, new Accounts(home, OpenAI.production(library::proxy)));
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
@@ -45,20 +47,30 @@ public final class CCCodex {
                 var profile = service.accounts.profile(service.accounts.active());
                 String account = profile == null || !profile.has("access_token") ? "未登录，使用 /ccc login" :
                     "使用 ChatGPT 套餐：" + str(profile,"email") + "  https://chatgpt.com/settings/usage";
-                return say(c.getSource(), "触发词 " + service.trigger + "  模型 " + p.getProperty("model") + "  推理 " + p.getProperty("effort") + "\n" + account);
-            } catch (IOException e) { return say(c.getSource(), e.getMessage()); }
+                return say(c.getSource(), "触发词 " + service.trigger + "  模型 " + p.getProperty("model")
+                    + "  推理 " + p.getProperty("effort") + "  代理 " + p.getProperty("proxy", "auto") + "\n" + account);
+            } catch (IOException e) { return say(c.getSource(), OpenAI.describe(e)); }
         });
-        for (String key : new String[]{"trigger","model","effort"}) {
+        for (String key : new String[]{"trigger","model","effort","proxy"}) {
             root.then(literal(key).then(argument("value", StringArgumentType.greedyString()).executes(c -> {
                 var value = StringArgumentType.getString(c, "value").strip();
                 if (value.isEmpty() || value.codePoints().anyMatch(Character::isWhitespace))
                     return say(c.getSource(), "请输入一个不含空格的值。");
+                if (key.equals("proxy")) {
+                    if (!value.equalsIgnoreCase("auto") && !value.equalsIgnoreCase("direct") && !value.equalsIgnoreCase("none")
+                        && Proxies.parseAddress(value, true).isEmpty())
+                        return say(c.getSource(), "代理格式须为 auto、direct 或 http://host:port（例如 http://127.0.0.1:10808）。");
+                    try {
+                        service.library.set("proxy", value);
+                        return say(c.getSource(), "proxy = " + value);
+                    } catch (IOException e) { return say(c.getSource(), OpenAI.describe(e)); }
+                }
                 if (!key.equals("trigger") && !value.equals("default")) return manage(c.getSource(), key, value);
                 try {
                     service.library.set(key, value);
                     if (key.equals("trigger")) service.trigger = value;
                     return say(c.getSource(), key + " = " + value + (key.equals("model") ? "，推理强度已恢复为模型默认值。" : ""));
-                } catch (IOException e) { return say(c.getSource(), e.getMessage()); }
+                } catch (IOException e) { return say(c.getSource(), OpenAI.describe(e)); }
             })));
         }
         root.then(literal("login").executes(c -> manage(c.getSource(), "login", ""))
@@ -124,7 +136,10 @@ public final class CCCodex {
                         reply(source, "推理强度：" + value);
                     }
                 }
-            } catch (Exception e) { reply(source, "CC:C：" + e.getMessage()); }
+            } catch (Exception e) {
+                LOG.warn("CC:C {} failed", action, e);
+                reply(source, "CC:C：" + OpenAI.describe(e));
+            }
             finally { host.leave(); if (login) host.loginPending.set(false); }
         });
         return say(source, login ? "正在准备 ChatGPT 登录…" : "正在读取账号可用模型…");

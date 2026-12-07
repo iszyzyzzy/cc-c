@@ -28,7 +28,7 @@ final class Library {
                     Files.copy(in, sample);
                 }
             }
-            Files.writeString(dir.resolve("settings.properties"), "trigger=@防御龙\nmodel=default\neffort=default\n");
+            Files.writeString(dir.resolve("settings.properties"), "trigger=@防御龙\nmodel=default\neffort=default\nproxy=auto\n");
         }
     }
 
@@ -36,6 +36,11 @@ final class Library {
         var p = new Properties();
         try (Reader r = Files.newBufferedReader(dir.resolve("settings.properties"))) { p.load(r); }
         return p;
+    }
+
+    synchronized String proxy() {
+        try { return settings().getProperty("proxy", "auto"); }
+        catch (IOException e) { return "auto"; }
     }
 
     synchronized void set(String key, String value) throws IOException {

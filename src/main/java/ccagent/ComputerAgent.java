@@ -81,7 +81,7 @@ public final class ComputerAgent implements ILuaAPI {
                 service.enter();
                 next = AgentTurn.run(service.accounts, service.library, previous, prompt, this);
             } catch (Exception e) {
-                failure = e.getMessage() == null ? e.toString() : e.getMessage();
+                failure = OpenAI.describe(e);
             } finally {
                 service.leave();
                 synchronized (ComputerAgent.this) {
