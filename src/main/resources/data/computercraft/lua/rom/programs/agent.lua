@@ -17,8 +17,7 @@ end
 local function execute(source)
     local output, size = {}, 0
     local function capture(s)
-        if size >= 24000 then return end
-        output[#output + 1] = s:sub(1, 24000 - size)
+        if size < 24000 then output[#output + 1] = s:sub(1, 24000 - size) end
         size = size + #s
     end
     local function log(...)

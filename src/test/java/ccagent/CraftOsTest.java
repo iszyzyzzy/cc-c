@@ -35,8 +35,13 @@ class CraftOsTest {
             rom.addFile(path, getClass().getResourceAsStream("/" + prefix + path).readAllBytes());
         var disk = new MemoryMount();
         disk.addFile("startup.lua", """
-            shell.run('@防御龙，写 "hello"  保留空格')
+            if not fs.exists('hello') then
+                shell.run('@防御龙，写 "hello"  保留空格')
+                os.reboot()
+            end
             shell.run('@小龙, 再读一次')
+            shell.run('@小龙, 检查五批长输出')
+            shell.run('@小龙, 继续')
             local f = assert(fs.open('complete', 'w')); f.close()
             """);
         var env = new GlobalEnvironment() {
@@ -74,6 +79,12 @@ class CraftOsTest {
                     case 2 -> List.of(call(13,"cc_lua",Map.of("action","写入","code","local f=assert(fs.open('hello','w')); f.write('42'); f.close(); print('已写入')")),
                         call(14,"cc_remember",Map.of("note","偏好中文界面")));
                     case 4 -> List.of(call(15,"cc_lua",Map.of("action","复查","code","local f=assert(fs.open('hello','r')); local s=f.readAll(); f.close(); return s")));
+                    case 6 -> java.util.stream.IntStream.range(20, 25).mapToObj(n ->
+                        call(n,"cc_lua",Map.of("action","读取","code","write(string.rep('x',24000)); print('end')"))).toList();
+                    case 7 -> List.of(Map.of("type","message","role","assistant","content",List.of(Map.of("type","output_text","text","已读完五批，结果被截断。"))));
+                    case 8 -> List.of(Map.of("type","reasoning","encrypted_content","a".repeat(96 * 1024),"summary",List.of()),
+                        Map.of("type","message","role","assistant","content",List.of(Map.of("type","output_text","text","已检查"))));
+                    case 9 -> List.of(Map.of("type","message","role","assistant","content",List.of(Map.of("type","output_text","text","五批检查已完成。"))));
                     default -> List.of(Map.of("type","message","role","assistant","content",List.of(Map.of("type","output_text","text","OK"))));
                 };
                 String event = OpenAI.JSON.toJson(Map.of("type","response.completed","response",Map.of("output",output)));
@@ -87,8 +98,8 @@ class CraftOsTest {
         accounts.accept("test-client","subject","player@example.test", OpenAI.JSON.toJsonTree(Map.of(
             "id_token","test-id","access_token","test-access","refresh_token","test-refresh","expires_in",3600,
             "token_type","Bearer","scope","offline_access resource.invoke chatgpt.tokens.use.direct")).getAsJsonObject());
-        var service = new Service(lib, accounts);
-        var api = new ComputerAgent(service, (event, args) -> {
+        var service = new Service(lib, accounts, folder.resolve("world/cc-c/conversations"));
+        var api = new ComputerAgent(service, 42, (event, args) -> {
             if ("done".equals(args[1]) && service.trigger.equals("@防御龙")) {
                 service.trigger = "@小龙";
                 try { lib.set("model", "two"); } catch (IOException e) { throw new UncheckedIOException(e); }
@@ -98,7 +109,7 @@ class CraftOsTest {
         computer.addApi(api);
         try {
             computer.turnOn();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
             while (!disk.exists("complete") && System.nanoTime() < deadline) {
                 computer.tick();
                 Thread.sleep(10);
@@ -106,7 +117,7 @@ class CraftOsTest {
             StringBuilder display = new StringBuilder();
             for (int i = 0; i < 19; i++) display.append(screen.getLine(i)).append('\n');
             assertTrue(disk.exists("complete") && disk.exists("hello"), display.toString());
-            assertEquals(5, packets.size(), display.toString());
+            assertEquals(10, packets.size(), display.toString());
             var first = packets.getFirst();
             assertEquals("one",OpenAI.str(first,"model"));
             assertFalse(first.get("store").getAsBoolean()); assertTrue(first.get("stream").getAsBoolean());
@@ -117,12 +128,35 @@ class CraftOsTest {
             assertEquals("two", OpenAI.str(resume,"model"));
             assertTrue(OpenAI.str(resume,"instructions").contains("偏好中文界面"));
             assertTrue(OpenAI.str(resume,"instructions").contains("回答时给出文件名"));
-            var history = packets.getLast().getAsJsonArray("input");
+            var history = packets.get(4).getAsJsonArray("input");
             assertEquals("opaque", history.get(1).getAsJsonObject().get("encrypted_content").getAsString());
             assertTrue(result(history, 11).toString().contains("peripheral.find"));
             assertFalse(result(history, 12).get("ok").getAsBoolean());
             assertTrue(result(history, 13).toString().contains("已写入"));
             assertEquals("42\n", OpenAI.str(result(history, 15),"text"));
+            var compression = packets.get(6);
+            assertFalse(compression.has("tools"));
+            assertEquals("two", OpenAI.str(compression,"model"));
+            String transcript = compression.getAsJsonArray("input").get(0).getAsJsonObject().get("content").getAsString();
+            var summarized = JsonParser.parseString(transcript).getAsJsonArray();
+            for (int n = 20; n < 25; n++) assertTrue(OpenAI.str(result(summarized, n),"text").endsWith("[输出已截断]"));
+            var compact = packets.get(7).getAsJsonArray("input");
+            assertEquals(2, compact.size());
+            assertTrue(compact.get(0).toString().contains("已读完五批"));
+            assertTrue(compact.get(1).toString().contains("检查五批长输出"));
+            assertTrue(packets.get(8).toString().contains("已检查"));
+            assertFalse(packets.get(8).toString().contains("encrypted_content"));
+            var resumed = packets.getLast().getAsJsonArray("input");
+            assertEquals(2, resumed.size());
+            assertTrue(resumed.get(0).toString().contains("五批检查已完成"));
+            assertTrue(resumed.get(1).toString().contains("继续"));
+            var saved = new ConversationFile(service.conversations.resolve("42.json"));
+            assertTrue(saved.read().history().toString().contains("继续"));
+            new ComputerAgent(service, 43, computer::queueEvent).reset();
+            assertNotNull(saved.read());
+            api.reset();
+            assertNull(saved.read());
+            assertTrue(lib.instructions().contains("偏好中文界面"));
         } finally {
             computer.unload();
             api.shutdown();

@@ -1,6 +1,7 @@
 package ccagent;
 
 import dan200.computercraft.api.lua.*;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -11,11 +12,12 @@ public final class ComputerAgent implements ILuaAPI {
     private final Events events;
     private Job active;
     private int sequence;
-    private AgentTurn.Conversation conversation;
+    private final ConversationFile conversation;
 
-    ComputerAgent(Service service, Events events) {
+    ComputerAgent(Service service, int computerId, Events events) {
         this.service = service;
         this.events = events;
+        conversation = new ConversationFile(service.conversations.resolve(computerId + ".json"));
     }
 
     @Override public String[] getNames() { return new String[]{"ccagent"}; }
@@ -25,7 +27,7 @@ public final class ComputerAgent implements ILuaAPI {
     @LuaFunction public synchronized int start(IArguments args) throws LuaException {
         if (active != null) throw new LuaException("CC:C is busy");
         String prompt = StandardCharsets.UTF_8.decode(args.getBytes(0)).toString();
-        var job = new Job(++sequence, conversation, prompt);
+        var job = new Job(++sequence, prompt);
         active = job;
         job.worker.start();
         return job.id;
@@ -42,12 +44,12 @@ public final class ComputerAgent implements ILuaAPI {
 
     @LuaFunction public synchronized void reset() throws LuaException {
         if (active != null) throw new LuaException("CC:C is busy");
-        conversation = null;
+        try { conversation.reset(); }
+        catch (IOException e) { throw new LuaException("清除对话失败：" + OpenAI.describe(e)); }
     }
 
     @Override public synchronized void shutdown() {
         stop();
-        conversation = null;
     }
 
     private void stop() {
@@ -61,25 +63,25 @@ public final class ComputerAgent implements ILuaAPI {
 
     private final class Job implements AgentTurn.Terminal, Runnable {
         final int id;
-        final AgentTurn.Conversation previous;
         final String prompt;
         final Thread worker;
         int call;
         CompletableFuture<AgentTurn.Result> result;
 
-        Job(int id, AgentTurn.Conversation previous, String prompt) {
+        Job(int id, String prompt) {
             this.id = id;
-            this.previous = previous;
             this.prompt = prompt;
             worker = Thread.ofVirtual().name("cc-c-turn").unstarted(this);
         }
 
         @Override public void run() {
-            AgentTurn.Conversation next = null;
             String failure = null;
             try {
                 service.enter();
-                next = AgentTurn.run(service.accounts, service.library, previous, prompt, this);
+                var next = AgentTurn.run(service.accounts, service.library, conversation.read(), prompt, this);
+                synchronized (ComputerAgent.this) {
+                    if (active == this) conversation.save(next);
+                }
             } catch (Exception e) {
                 failure = OpenAI.describe(e);
             } finally {
@@ -87,7 +89,6 @@ public final class ComputerAgent implements ILuaAPI {
                 synchronized (ComputerAgent.this) {
                     if (active == this) {
                         active = null;
-                        if (next != null) conversation = next;
                         events.send("cc_agent", id, failure == null ? "done" : "error", bytes(failure == null ? "" : failure));
                     }
                 }

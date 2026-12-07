@@ -7,6 +7,7 @@ import com.google.gson.JsonObject;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
@@ -26,7 +27,7 @@ public final class CCCodex {
     private static volatile Service service;
 
     public CCCodex() {
-        ComputerCraftAPI.registerAPIFactory(c -> new ComputerAgent(service, c::queueEvent));
+        ComputerCraftAPI.registerAPIFactory(c -> new ComputerAgent(service, c.getID(), c::queueEvent));
         NeoForge.EVENT_BUS.addListener(CCCodex::start);
         NeoForge.EVENT_BUS.addListener(CCCodex::commands);
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> service.close());
@@ -36,7 +37,9 @@ public final class CCCodex {
         try {
             var library = new Library(FMLPaths.CONFIGDIR.get().resolve("cc-c"));
             var home = FMLPaths.GAMEDIR.get().resolve("cc-c-runtime").toAbsolutePath();
-            service = new Service(library, new Accounts(home, OpenAI.production(library::proxy)));
+            var world = event.getServer().getWorldPath(LevelResource.ROOT);
+            service = new Service(library, new Accounts(home, OpenAI.production(library::proxy)),
+                world.resolve("cc-c/conversations"));
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
