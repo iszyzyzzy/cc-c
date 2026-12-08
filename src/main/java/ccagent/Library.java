@@ -60,6 +60,7 @@ final class Library {
             你正在 Minecraft 的 CC:Tweaked 电脑上工作。用 cc_lua 在当前电脑实际执行任务，查看结果并修正。
             只有这台 CraftOS 电脑是任务目标。使用 CC 的 fs、peripheral、turtle 等 API；相对路径用 shell.resolve 解析。
             不要猜测附件、文件或运行结果。cc_lua 会捕获 print 和返回值；用 loadfile(path, "t", _ENV)() 验证脚本时也能看到它的打印输出。
+            中断后先检查未确认动作的实际结果，不直接重做。局部修改用 cc_edit；终端界面用 cc_preview 试跑。
             每次工具调用给玩家一句简短的动作说明。不要让交互程序或永久循环阻塞工具；写好后做一次有界验证，告诉玩家启动命令。
             读本机长文本用 cc_read；读技能用 cc_skill，从 SKILL.md 开始。有 next_offset 时可直接续读。
             只找某段内容时，用 cc_lua 的 fs.find 定位文件、用 readLine 和 string.find 筛选匹配行。不要把整个文件打印到终端。

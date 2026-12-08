@@ -51,10 +51,10 @@ public final class CCCodex {
                 String account = profile == null || !profile.has("access_token") ? "未登录，使用 /ccc login" :
                     "使用 ChatGPT 套餐：" + str(profile,"email") + "  https://chatgpt.com/settings/usage";
                 return say(c.getSource(), "触发词 " + service.trigger + "  模型 " + p.getProperty("model")
-                    + "  推理 " + p.getProperty("effort") + "  代理 " + p.getProperty("proxy", "auto") + "\n" + account);
+                    + "  压缩阈值 " + p.getProperty("context","auto") + "  推理 " + p.getProperty("effort") + "  代理 " + p.getProperty("proxy", "auto") + "\n" + account);
             } catch (IOException e) { return say(c.getSource(), OpenAI.describe(e)); }
         });
-        for (String key : new String[]{"trigger","model","effort","proxy"}) {
+        for (String key : new String[]{"trigger","model","effort","proxy","context"}) {
             root.then(literal(key).then(argument("value", StringArgumentType.greedyString()).executes(c -> {
                 var value = StringArgumentType.getString(c, "value").strip();
                 if (value.isEmpty() || value.codePoints().anyMatch(Character::isWhitespace))
@@ -68,7 +68,9 @@ public final class CCCodex {
                         return say(c.getSource(), "proxy = " + value);
                     } catch (IOException e) { return say(c.getSource(), OpenAI.describe(e)); }
                 }
-                if (!key.equals("trigger") && !value.equals("default")) return manage(c.getSource(), key, value);
+                if (key.equals("context") && !value.equals("auto") && (!value.matches("[1-9][0-9]{0,8}") || Integer.parseInt(value) < 1024))
+                    return say(c.getSource(), "请输入 auto 或至少 1024 的 token 数。");
+                if (!key.equals("context") && !key.equals("trigger") && !value.equals("default")) return manage(c.getSource(), key, value);
                 try {
                     service.library.set(key, value);
                     if (key.equals("trigger")) service.trigger = value;

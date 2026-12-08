@@ -35,6 +35,8 @@ class CraftOsTest {
             rom.addFile(path, getClass().getResourceAsStream("/" + prefix + path).readAllBytes());
         var disk = new MemoryMount();
         String longFile = "a".repeat(8191) + "仓" + "库".repeat(6000) + "：文件末尾";
+        disk.addFile("menu.lua","local _,_,x,y=os.pullEvent('mouse_click'); print('hit '..x..':'..y)");
+        disk.addFile("labels","仓库：箱箱");
         disk.addFile("inventory.log", longFile.getBytes(UTF_8));
         disk.addFile("startup.lua", """
             if not fs.exists('hello') then
@@ -44,6 +46,8 @@ class CraftOsTest {
             shell.run('@小龙, 再读一次')
             shell.run('@小龙, 读完日志和技能附件')
             shell.run('@小龙, 继续')
+            shell.run('@小龙, 中断前的操作')
+            shell.run('@小龙, 核对上次操作')
             local f = assert(fs.open('complete', 'w')); f.close()
             """);
         var env = new GlobalEnvironment() {
@@ -67,7 +71,7 @@ class CraftOsTest {
         var packets = new CopyOnWriteArrayList<JsonObject>();
         var peer = HttpServer.create(new InetSocketAddress("127.0.0.1",0), 0);
         peer.createContext("/v1/models", x -> {
-            var catalog = List.of(Map.of("slug","hidden","visibility","hide"), Map.of("slug","one","visibility","list"), Map.of("slug","two","visibility","list"));
+            var catalog = List.of(Map.of("slug","hidden","visibility","hide"), Map.of("slug","one","visibility","list"), Map.of("slug","two","visibility","list","context_window",272000));
             byte[] body = OpenAI.JSON.toJson(Map.of("models",catalog)).getBytes(UTF_8);
             x.sendResponseHeaders(200,body.length); x.getResponseBody().write(body); x.close();
         });
@@ -76,6 +80,7 @@ class CraftOsTest {
                 if (!"Bearer test-access".equals(x.getRequestHeaders().getFirst("Authorization"))) { x.sendResponseHeaders(401,-1); return; }
                 packets.add(JsonParser.parseString(new String(x.getRequestBody().readAllBytes(),UTF_8)).getAsJsonObject());
                 int step = packets.size();
+                if (step == 13) { x.sendResponseHeaders(503,-1); return; }
                 List<?> output = switch (step) {
                     case 1 -> List.of(Map.of("type","reasoning","encrypted_content","opaque","summary",List.of()),
                         call(11,"cc_skill",Map.of("name","monitor","file","SKILL.md","offset",0)),
@@ -96,8 +101,16 @@ class CraftOsTest {
                         long skill = result(prior, (step-1)*10+1).get("next_offset").getAsLong();
                         items.add(call(step*10,"cc_read",Map.of("path","inventory.log","offset",cc)));
                         items.add(call(step*10+1,"cc_skill",Map.of("name","monitor","file","notes.md","offset",skill)));
+                        if (step == 7) {
+                            String id = OpenAI.str(result(prior,62),"text").split("id=")[1];
+                            items.add(call(72,"cc_output",Map.of("id",id,"offset",24000)));
+                            items.add(call(73,"cc_preview",Map.of("path","menu.lua","event","[\"mouse_click\",1,4,2]")));
+                        }
                         yield items;
                     }
+                    case 12 -> List.of(call(120,"cc_edit",Map.of("path","labels","old","仓库","replacement","清单")),
+                        call(121,"cc_edit",Map.of("path","labels","old","箱","replacement","桶")),
+                        call(122,"cc_preview",Map.of("path","menu.lua","event","[]")));
                     default -> List.of(Map.of("type","message","role","assistant","content",List.of(Map.of("type","output_text","text","OK"))));
                 };
                 String event = OpenAI.JSON.toJson(Map.of("type","response.completed","response",Map.of("output",output)));
@@ -130,7 +143,7 @@ class CraftOsTest {
             StringBuilder display = new StringBuilder();
             for (int i = 0; i < 19; i++) display.append(screen.getLine(i)).append('\n');
             assertTrue(disk.exists("complete") && disk.exists("hello"), display.toString());
-            assertEquals(11, packets.size(), display.toString());
+            assertEquals(14, packets.size(), display.toString());
             var first = packets.getFirst();
             assertEquals("one",OpenAI.str(first,"model"));
             assertFalse(first.get("store").getAsBoolean()); assertTrue(first.get("stream").getAsBoolean());
@@ -150,7 +163,7 @@ class CraftOsTest {
             for (var packet : packets) {
                 var policy = packet.getAsJsonArray("context_management").get(0).getAsJsonObject();
                 assertEquals("compaction", OpenAI.str(policy,"type"));
-                assertEquals(32_768, policy.get("compact_threshold").getAsInt());
+                assertEquals("two".equals(OpenAI.str(packet,"model")) ? 217_600 : 196_608, policy.get("compact_threshold").getAsInt());
             }
             var ccText = new StringBuilder();
             var skillText = new StringBuilder();
@@ -166,7 +179,16 @@ class CraftOsTest {
             assertEquals(longFile, ccText.toString());
             assertEquals(longFile, skillText.toString());
             var before = packets.get(6).getAsJsonArray("input");
-            assertTrue(OpenAI.str(result(before,62),"text").endsWith("[输出已截断]"));
+            assertTrue(OpenAI.str(result(before,62),"text").contains("id="));
+            var checked = packets.get(7).getAsJsonArray("input");
+            assertEquals("end\n", OpenAI.str(result(checked,72),"text"));
+            assertTrue(OpenAI.str(result(checked,73),"text").contains("hit 4:2"), result(checked,73).toString());
+            assertTrue(result(packets.getLast().getAsJsonArray("input"),120).get("ok").getAsBoolean());
+            assertFalse(result(packets.getLast().getAsJsonArray("input"),121).get("ok").getAsBoolean());
+            assertTrue(OpenAI.str(result(packets.getLast().getAsJsonArray("input"),122),"text").contains("试跑时间到"));
+            try (var in = java.nio.channels.Channels.newInputStream(disk.openForRead("labels"))) {
+                assertEquals("清单：箱箱",new String(in.readAllBytes(),UTF_8));
+            }
             var resumed = packets.getLast().getAsJsonArray("input");
             assertEquals("checkpoint", OpenAI.str(resumed.get(0).getAsJsonObject(),"encrypted_content"));
             assertFalse(resumed.toString().contains("opaque"));
